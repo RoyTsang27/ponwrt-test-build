@@ -218,6 +218,9 @@
 };
 
 &mdio_0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio0_pins>;
+
 	/* Airoha EN8811 2.5Gbps phy */
 	en8811: ethernet-phy@f {
 		compatible = "ethernet-phy-id03a2.a411";
@@ -244,9 +247,6 @@
 
 &switch {
 	status = "okay";
-
-	pinctrl-names = "default";
-	pinctrl-0 = <&mdio0_pins>;
 };
 
 &gsw_port2 {
