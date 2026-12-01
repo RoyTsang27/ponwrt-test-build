@@ -1,0 +1,24 @@
+Subject: [PATCH] backports: pass the network namespace to WEXT flush
+
+Linux 6.18.66 and 7.3.7 pick up commit 48c0045366be ("wifi: wext:
+Limit notifier event flushes to the device's netns"). The helper and
+its CONFIG_WEXT_CORE=n stub now take a struct net pointer.
+
+Pass the device's network namespace as upstream does. Keep the
+no-argument call on kernels with the older API.
+
+--- a/net/wireless/core.c
++++ b/net/wireless/core.c
+@@ -1849,7 +1849,12 @@ static int cfg80211_netdev_notifier_call
+ 		return NOTIFY_DONE;
+ 	}
+ 
++#if LINUX_VERSION_IN_RANGE(6,18,66, 6,19,0) || \
++    LINUX_VERSION_IS_GEQ(7,3,7)
++	wireless_nlevent_flush(dev_net(dev));
++#else
+ 	wireless_nlevent_flush();
++#endif
+ 
+ 	return NOTIFY_OK;
+ }
