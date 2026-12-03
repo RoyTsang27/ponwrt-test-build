@@ -13,6 +13,11 @@ FRONTENDS = {
     'airoha,paged-bosa': 'kmod-airoha-paged-bosa',
 }
 FIRMWARE = ('A60993.elf.pm', 'A60993.elf.dm')
+AN4475_PROFILE = 'fiberhome_an4475-g2'
+AN4475_REQUIRED_PACKAGES = (
+    'kmod-mt7996e', 'kmod-mt7990-firmware', 'airoha-en7581-mt7996-npu-firmware',
+    'kmod-i2c-gpio', 'kmod-i2c-algo-bit', 'kmod-gpio-pca953x', 'wpad-openssl',
+)
 ZN515_PROFILE = 'znxt_zn515xg-d'
 ZN515_WIFI_PACKAGES = (
     'kmod-mt7915e', 'kmod-mt7916-firmware', 'znxt-zn515-mt7916-eeprom', 'wpad-openssl',
@@ -96,6 +101,8 @@ def required_packages(profile, frontend):
     packages = (frontend,) if frontend else ()
     if profile == ZN515_PROFILE:
         packages += ZN515_WIFI_PACKAGES
+    if profile == AN4475_PROFILE:
+        packages += AN4475_REQUIRED_PACKAGES
     return packages
 
 
