@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+
+if ! uci -q get firewall.mac_access >/dev/null; then
+	uci set firewall.mac_access='mac_access' &&
+	uci set firewall.mac_access.admin_enabled='0' &&
+	uci set firewall.mac_access.upstream_enabled='0' &&
+	uci commit firewall || exit 1
+fi
+
+exit 0

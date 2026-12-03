@@ -1,0 +1,43 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+
+msgid "MAC Access Control"
+msgstr "MAC 访问控制"
+
+msgid "Router web administration"
+msgstr "本机管理后台"
+
+msgid "Applies to HTTP and HTTPS on this router. Add the MAC address of the device you are using before enabling."
+msgstr "限制访问本机的 HTTP 和 HTTPS 管理端口。启用前，请先添加当前管理设备的 MAC 地址。"
+
+msgid "Upstream device"
+msgstr "上级设备"
+
+msgid "Applies to IPv4 traffic routed through this device to the configured address, including direct DNS requests."
+msgstr "限制经本机路由转发到指定地址的 IPv4 流量，包括客户端直接向该地址发送的 DNS 请求。"
+
+msgid "Upstream IPv4 address"
+msgstr "上级设备 IPv4 地址"
+
+msgid "Enter a single IPv4 address in dotted-decimal notation."
+msgstr "请输入一个点分十进制格式的 IPv4 地址。"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Allowed MAC addresses"
+msgstr "允许的 MAC 地址"
+
+msgid "Enter a unicast MAC address."
+msgstr "请输入有效的单播 MAC 地址。"
+
+msgid "Additional web ports"
+msgstr "附加后台端口"
+
+msgid "TCP ports 80 and 443 are included by default. Add any custom web management ports here."
+msgstr "默认包含 TCP 80 和 443。使用自定义管理端口时，请在这里添加。"
+
+msgid "Add at least one valid MAC address to each enabled allowlist."
+msgstr "请为每个已启用的白名单至少添加一个有效的 MAC 地址。"

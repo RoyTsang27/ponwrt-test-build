@@ -1,0 +1,169 @@
+firewall4: add MAC allowlists for local web and upstream access
+
+Check local web traffic and forwarding to a configurable IPv4 address
+before stateful accepts. Keep both directions of upstream connections
+out of the inet flowtable so filtering continues on established traffic.
+
+diff --git a/root/usr/share/firewall4/main.uc b/root/usr/share/firewall4/main.uc
+index 36df85f..2df83df 100644
+--- a/root/usr/share/firewall4/main.uc
++++ b/root/usr/share/firewall4/main.uc
+@@ -1,6 +1,7 @@
+ {%
+ 
+ let fw4 = require("fw4");
++let mac_access = require("fw4_mac_access");
+ 
+ function read_state() {
+ 	let state = fw4.read_state();
+@@ -55,7 +56,10 @@ function reload_sets() {
+ function render_ruleset(use_statefile) {
+ 	fw4.load(use_statefile);
+ 
+-	include("templates/ruleset.uc", { fw4, type, exists, length, include });
++	include("templates/ruleset.uc", {
++		fw4, type, exists, length, include,
++		mac_access: mac_access.read_mac_access(fw4)
++	});
+ }
+ 
+ function lookup_network(net) {
+diff --git a/root/usr/share/firewall4/templates/ruleset.uc b/root/usr/share/firewall4/templates/ruleset.uc
+index a30108d..9d45fd2 100644
+--- a/root/usr/share/firewall4/templates/ruleset.uc
++++ b/root/usr/share/firewall4/templates/ruleset.uc
+@@ -103,6 +103,32 @@ table inet fw4 {
+ 
+ 	include "/etc/nftables.d/*.nft"
+ {% fw4.includes('table-prepend') %}
++{% if (mac_access.admin): %}
++	set mac_access_admin_macs {
++		type ether_addr;
++{% if (length(mac_access.admin_macs)): %}
++		elements = { {{ join(', ', mac_access.admin_macs) }} };
++{% endif %}
++	}
++
++	chain mac_access_admin {
++		ether saddr @mac_access_admin_macs counter return
++		counter drop
++	}
++{% endif %}
++{% if (mac_access.upstream): %}
++	set mac_access_upstream_macs {
++		type ether_addr;
++{% if (length(mac_access.upstream_macs)): %}
++		elements = { {{ join(', ', mac_access.upstream_macs) }} };
++{% endif %}
++	}
++
++	chain mac_access_upstream {
++		ether saddr @mac_access_upstream_macs counter return
++		counter drop
++	}
++{% endif %}
+ 
+ 
+ 	#
+@@ -114,6 +140,9 @@ table inet fw4 {
+ 
+ 		iif "lo" accept comment "!fw4: Accept traffic from loopback"
+ 
++{% if (mac_access.admin): %}
++		tcp dport { {{ join(', ', mac_access.admin_ports) }} } jump mac_access_admin
++{% endif %}
+ {% fw4.includes('chain-prepend', 'input') %}
+ 		ct state vmap { established : accept, related : accept{% if (fw4.default_option("drop_invalid")): %}, invalid : drop{% endif %} } comment "!fw4: Handle inbound flows"
+ {% if (fw4.default_option("synflood_protect") && fw4.default_option("synflood_rate")): %}
+@@ -134,9 +163,18 @@ table inet fw4 {
+ 	chain forward {
+ 		type filter hook forward priority filter; policy {{ fw4.forward_policy(true) }};
+ 
++{% if (mac_access.upstream): %}
++		ip daddr {{ mac_access.upstream_ip }} jump mac_access_upstream
++{% endif %}
+ {% if (length(flowtable_devices) > 0): %}
++{% if (mac_access.upstream): %}
++		# Exclude both directions of upstream connections, including NAT tuples.
++		meta nfproto ipv6 meta l4proto { tcp, udp } flow offload @ft;
++		meta l4proto { tcp, udp } ct original ip saddr != {{ mac_access.upstream_ip }} ct original ip daddr != {{ mac_access.upstream_ip }} ct reply ip saddr != {{ mac_access.upstream_ip }} ct reply ip daddr != {{ mac_access.upstream_ip }} flow offload @ft;
++{% else %}
+ 		meta l4proto { tcp, udp } flow offload @ft;
+ {% endif %}
++{% endif %}
+ {% fw4.includes('chain-prepend', 'forward') %}
+ 		ct state vmap { established : accept, related : accept{% if (fw4.default_option("drop_invalid")): %}, invalid : drop{% endif %} } comment "!fw4: Handle forwarded flows"
+ {% for (let rule in fw4.rules("forward")): %}
+diff --git a/root/usr/share/ucode/fw4_mac_access.uc b/root/usr/share/ucode/fw4_mac_access.uc
+new file mode 100644
+index 0000000..f80132a
+--- /dev/null
++++ b/root/usr/share/ucode/fw4_mac_access.uc
+@@ -0,0 +1,67 @@
++// SPDX-License-Identifier: ISC
++
++const DEFAULT_UPSTREAM_IP = '192.168.1.1';
++
++function list_values(value) {
++	return type(value) == 'array' ? value : value == null ? [] : [value];
++}
++
++function read_macs(fw4, option, values) {
++	let macs = [];
++
++	for (let value in list_values(values)) {
++		let mac = lc(value);
++		if (match(mac, /^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$/) &&
++		    mac != '00:00:00:00:00:00')
++			push(macs, mac);
++		else
++			fw4.warn('mac_access: ignoring invalid unicast MAC in %s', option);
++	}
++
++	if (!length(macs))
++		fw4.warn('mac_access: %s is empty; access is denied to all matching clients', option);
++
++	return uniq(macs);
++}
++
++function read_admin_ports(fw4, values) {
++	let ports = [80, 443];
++
++	for (let value in list_values(values)) {
++		let port = +value;
++		if (match(value, /^[0-9]{1,5}$/) && port > 0 && port <= 65535)
++			push(ports, port);
++		else
++			fw4.warn('mac_access: ignoring invalid TCP port in admin_extra_port');
++	}
++
++	return uniq(ports);
++}
++
++function read_upstream_ip(value) {
++	let address = iptoarr(value ?? DEFAULT_UPSTREAM_IP);
++	if (length(address) != 4)
++		die('mac_access: upstream_ip must be a single IPv4 address');
++
++	return arrtoip(address);
++}
++
++function read_mac_access(fw4) {
++	let section = fw4.get_all('mac_access');
++	if (section?.['.type'] != 'mac_access')
++		return {};
++
++	let admin = section.admin_enabled == '1';
++	let upstream = section.upstream_enabled == '1';
++
++	return {
++		admin,
++		upstream,
++		upstream_ip: upstream ? read_upstream_ip(section.upstream_ip) : null,
++		admin_macs: admin ? read_macs(fw4, 'admin_mac', section.admin_mac) : [],
++		admin_ports: admin ? read_admin_ports(fw4, section.admin_extra_port) : [],
++		upstream_macs: upstream ? read_macs(fw4, 'upstream_mac', section.upstream_mac) : []
++	};
++}
++
++return { read_mac_access };

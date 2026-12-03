@@ -7,7 +7,7 @@ FEATURES+=pwm
 
 DEFAULT_PACKAGES += \
 	airoha-an7583-npu-firmware kmod-leds-gpio \
-	kmod-gpio-button-hotplug uboot-envtools
+	kmod-gpio-button-hotplug uboot-envtools luci-app-mac-access
 
 define Target/Description
 	Build firmware images for Airoha an7583 ARM based boards.

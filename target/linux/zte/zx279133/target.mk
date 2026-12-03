@@ -6,6 +6,8 @@ BOARDNAME:=ZX279133
 CPU_TYPE:=cortex-a53
 KERNELNAME:=Image
 
+DEFAULT_PACKAGES += luci-app-mac-access
+
 define Target/Description
 	Build firmware for ZTE ZX279133 SoCs.
 endef
