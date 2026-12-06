@@ -49,7 +49,7 @@ def check(source, work):
                 ((6, 18, 62), False, False), ((6, 18, 63), False, False),
                 ((6, 18, 64), False, False),
                 ((6, 18, 65), False, False), ((6, 18, 66), False, False),
-                ((6, 19, 0), True, True)]
+                ((6, 18, 67), False, False), ((6, 19, 0), True, True)]
     for version, native_unsized, new_connect in versions:
         label = '.'.join(map(str, version))
         case = work / label
