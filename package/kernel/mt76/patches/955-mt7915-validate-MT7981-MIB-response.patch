@@ -14,10 +14,10 @@ selected offsets local to the call.
 Link: https://github.com/openwrt/mt76/issues/1135
 
 diff --git a/mt7915/mcu.c b/mt7915/mcu.c
-index 2a4eb29..50496b5 100644
+index 7f47fe2..67ddec9 100644
 --- a/mt7915/mcu.c
 +++ b/mt7915/mcu.c
-@@ -3236,10 +3236,11 @@ int mt7915_mcu_get_chan_mib_info(struct mt7915_phy *phy, bool chan_switch)
+@@ -3631,10 +3631,11 @@ int mt7915_mcu_get_chan_mib_info(struct mt7915_phy *phy, bool chan_switch)
  	struct mt76_channel_state *state = phy->mt76->chan_state;
  	struct mt76_channel_state *state_ts = &phy->state_ts;
  	struct mt7915_dev *dev = phy->dev;
@@ -32,27 +32,29 @@ index 2a4eb29..50496b5 100644
  	u64 cc_tx;
  
  	/* strict order */
-@@ -3271,12 +3272,34 @@ int mt7915_mcu_get_chan_mib_info(struct mt7915_phy *phy, bool chan_switch)
+@@ -3666,18 +3667,36 @@ int mt7915_mcu_get_chan_mib_info(struct mt7915_phy *phy, bool chan_switch)
  		req[i].offs = cpu_to_le32(offs[i]);
  	}
  
--	ret = mt76_mcu_send_and_get_msg(&dev->mt76, MCU_EXT_CMD(GET_MIB_INFO),
+-	ret = mt76_mcu_send_and_get_msg(&dev->mt76, MCU_EXT_CMD(GET_MIB_INFO) |
+-					MT76_MCU_CMD_READ,
 -					req, len * sizeof(req[0]), true, &skb);
 -	if (ret)
 -		return ret;
+-	if (skb->len < offs_cc + len * sizeof(*res)) {
 +	/*
 +	 * On MT7981, an unrelated late reply can match a reused sequence
 +	 * number. Check the echoed offsets before using any survey counters.
 +	 */
 +	for (attempt = 1; ; attempt++) {
 +		ret = mt76_mcu_send_and_get_msg(&dev->mt76,
-+					       MCU_EXT_CMD(GET_MIB_INFO),
++					       MCU_EXT_CMD(GET_MIB_INFO) |
++					       MT76_MCU_CMD_READ,
 +					       req, len * sizeof(req[0]), true,
 +					       &skb);
 +		if (ret)
 +			return ret;
- 
--	res = (struct mt7915_mcu_mib *)(skb->data + offs_cc);
++
 +		if (skb_headlen(skb) >= offs_cc + len * sizeof(*res)) {
 +			res = (struct mt7915_mcu_mib *)(skb->data + offs_cc);
 +			if (!check_offsets)
@@ -65,10 +67,14 @@ index 2a4eb29..50496b5 100644
 +				break;
 +		}
 +
-+		dev_kfree_skb(skb);
+ 		dev_kfree_skb(skb);
+-		return -EINVAL;
 +		if (!check_offsets || attempt == 3)
 +			return -EINVAL;
-+	}
+ 	}
  
+-	res = (struct mt7915_mcu_mib *)(skb->data + offs_cc);
+-
  #define __res_u64(s) le64_to_cpu(res[s].data)
  	/* subtract Tx backoff time from Tx duration for MT7915 */
+ 	if (is_mt7915(&dev->mt76)) {
