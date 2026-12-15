@@ -1,36 +1,55 @@
-Subject: [PATCH] wifi: mt76: mt7915: bound firmware log buffers
+Subject: [PATCH] wifi: mt76: mt7915: bound firmware log records
 
-Reuse the supplied RC1 log-length checks. Reject short magic/monitor
-headers and invalid relay lengths before reading or copying the data.
+Reject short binary and monitor headers and bound the relay record size
+before reserving space. Relay records need not be naturally aligned, so
+use unaligned accesses for the native-endian record length and the
+little-endian monitor length.
 
 diff --git a/mt7915/debugfs.c b/mt7915/debugfs.c
+index 14a800b..bc3710f 100644
 --- a/mt7915/debugfs.c
 +++ b/mt7915/debugfs.c
-@@ -1361,6 +1361,10 @@ mt7915_debugfs_write_fwlog(struct mt7915_dev *dev, const void *hdr, int hdrlen,
+@@ -1314,13 +1314,21 @@ mt7915_debugfs_write_fwlog(struct mt7915_dev *dev, const void *hdr, int hdrlen,
+ {
+ 	static DEFINE_SPINLOCK(lock);
  	unsigned long flags;
++	u32 payload_len;
  	void *dest;
  
-+	if (unlikely(hdrlen < 0 || len < 0 ||
-+		     hdrlen > INT_MAX - len - 4))
++	if (unlikely(hdrlen < 0 || len < 0))
++		return;
++
++	payload_len = (u32)hdrlen + len;
++	if (unlikely(payload_len > INT_MAX - sizeof(payload_len)))
 +		return;
 +
  	spin_lock_irqsave(&lock, flags);
- 	dest = relay_reserve(dev->relay_fwlog, hdrlen + len + 4);
+-	dest = relay_reserve(dev->relay_fwlog, hdrlen + len + 4);
++	dest = relay_reserve(dev->relay_fwlog, payload_len + sizeof(payload_len));
  	if (dest) {
-@@ -1392,6 +1396,8 @@ void mt7915_debugfs_rx_fw_monitor(struct mt7915_dev *dev, const void *data, int
+-		*(u32 *)dest = hdrlen + len;
+-		dest += 4;
++		put_unaligned(payload_len, (u32 *)dest);
++		dest += sizeof(payload_len);
+ 
+ 		if (hdrlen) {
+ 			memcpy(dest, hdr, hdrlen);
+@@ -1347,14 +1355,19 @@ void mt7915_debugfs_rx_fw_monitor(struct mt7915_dev *dev, const void *data, int
  
  	if (!dev->relay_fwlog)
  		return;
-+	if (unlikely(len < 0 || (size_t)len < sizeof(__le16)))
++	if (unlikely(len < (int)sizeof(hdr.len)))
 +		return;
  
  	hdr.timestamp = cpu_to_le32(mt76_rr(dev, MT_LPON_FRCR(0)));
- 	hdr.len = *(__le16 *)data;
-@@ -1400,6 +1406,9 @@ void mt7915_debugfs_rx_fw_monitor(struct mt7915_dev *dev, const void *data, int
+-	hdr.len = *(__le16 *)data;
++	hdr.len = cpu_to_le16(get_unaligned_le16(data));
+ 	mt7915_debugfs_write_fwlog(dev, &hdr, sizeof(hdr), data, len);
+ }
  
  bool mt7915_debugfs_rx_log(struct mt7915_dev *dev, const void *data, int len)
  {
-+	if (unlikely(len < 0 || (size_t)len < sizeof(__le32)))
++	if (unlikely(len < (int)sizeof(__le32)))
 +		return false;
 +
  	if (get_unaligned_le32(data) != FW_BIN_LOG_MAGIC)

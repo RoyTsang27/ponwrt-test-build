@@ -1,20 +1,54 @@
-Subject: [PATCH] wifi: mt76: mt7915: bound MCU events without rejecting semaphore replies
+Subject: [PATCH] wifi: mt76: mt7915: validate MCU event and response lengths
 
-Adapt RC1 event size checks, but keep the 33-byte patch semaphore reply
-accepted by the upstream response parser. Route that reply before using
-the full 36-byte extended header. Linearize before inspecting typed events.
-Check the consumed fields of each unsolicited event before dispatch.
+Validate and linearize at the receive entry point. Forward the short
+patch-semaphore reply without reading the full extended event header.
+Check the fields consumed by unsolicited handlers before dispatch and
+bound the response parser's header and thermal payload accesses.
 
 diff --git a/mt7915/mcu.c b/mt7915/mcu.c
+index 33ab9b1..d27220d 100644
 --- a/mt7915/mcu.c
 +++ b/mt7915/mcu.c
-@@ -430,24 +430,39 @@ mt7915_mcu_rx_ext_event(struct mt7915_dev *dev, struct sk_buff *skb)
+@@ -159,6 +159,7 @@ mt7915_mcu_parse_response(struct mt76_dev *mdev, int cmd,
  {
+ 	struct mt7915_dev *dev = container_of(mdev, struct mt7915_dev, mt76);
  	struct mt76_connac2_mcu_rxd *rxd;
++	unsigned int len;
+ 	int ret = 0;
  
-+	if (unlikely(skb->len < sizeof(*rxd)))
-+		return;
+ 	if (!skb) {
+@@ -176,9 +177,13 @@ mt7915_mcu_parse_response(struct mt76_dev *mdev, int cmd,
+ 		return -ETIMEDOUT;
+ 	}
+ 
++	len = skb_headlen(skb);
++	if (len < sizeof(*rxd) - 4 + sizeof(u8))
++		return -EINVAL;
 +
+ 	rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
+ 	if (seq != rxd->seq &&
+-	    !(rxd->eid == MCU_CMD_EXT_CID &&
++	    !(len >= sizeof(*rxd) && rxd->eid == MCU_CMD_EXT_CID &&
+ 	      rxd->ext_eid == MCU_EXT_EVENT_WA_TX_STAT))
+ 		return -EAGAIN;
+ 
+@@ -186,10 +191,14 @@ mt7915_mcu_parse_response(struct mt76_dev *mdev, int cmd,
+ 		skb_pull(skb, sizeof(*rxd) - 4);
+ 		ret = *skb->data;
+ 	} else if (cmd == MCU_EXT_CMD(THERMAL_CTRL)) {
++		if (len < sizeof(*rxd) + 4 + sizeof(__le32))
++			return -EINVAL;
+ 		skb_pull(skb, sizeof(*rxd) + 4);
+ 		ret = le32_to_cpu(*(__le32 *)skb->data);
+ 	} else {
+-		skb_pull(skb, sizeof(struct mt76_connac2_mcu_rxd));
++		if (len < sizeof(*rxd))
++			return -EINVAL;
++		skb_pull(skb, sizeof(*rxd));
+ 	}
+ 
+ 	return ret;
+@@ -426,21 +435,36 @@ mt7915_mcu_rx_ext_event(struct mt7915_dev *dev, struct sk_buff *skb)
  	rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
  	switch (rxd->ext_eid) {
  	case MCU_EXT_EVENT_THERMAL_PROTECT:
@@ -40,33 +74,24 @@ diff --git a/mt7915/mcu.c b/mt7915/mcu.c
  		break;
  	case MCU_EXT_EVENT_BCC_NOTIFY:
 +		if (unlikely(skb->len <
-+			     offsetofend(struct mt7915_mcu_bcc_notify, omac_idx)))
++			     offsetofend(struct mt7915_mcu_bcc_notify, band_idx)))
 +			return;
  		mt7915_mcu_rx_bcc_notify(dev, skb);
  		break;
  	case MCU_EXT_EVENT_PS_SYNC:
++		if (unlikely(skb->len <
++			     offsetofend(struct mt7915_mcu_ps_notify, wtbl_higher)))
++			return;
  		mt7915_mcu_rx_ps_sync(dev, skb);
  		break;
- 	case MCU_EXT_EVENT_WA_TX_STAT:
-@@ -460,6 +475,11 @@ mt7915_mcu_rx_unsolicited_event(struct mt7915_dev *dev, struct sk_buff *skb)
- {
- 	struct mt76_connac2_mcu_rxd *rxd;
- 
-+	if (unlikely(skb->len < sizeof(*rxd))) {
-+		dev_kfree_skb(skb);
-+		return;
-+	}
-+
- 	rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
- 	switch (rxd->eid) {
- 	case MCU_EVENT_EXT:
-@@ -475,7 +495,23 @@ void mt7915_mcu_rx_event(struct mt7915_dev *dev, struct sk_buff *skb)
+ 	default:
+@@ -468,7 +492,23 @@ void mt7915_mcu_rx_event(struct mt7915_dev *dev, struct sk_buff *skb)
  {
  	struct mt76_connac2_mcu_rxd *rxd;
  
 +	/* PATCH_SEM_CONTROL replies contain a 32-byte header and status byte. */
-+	if (unlikely(skb_linearize(skb) ||
-+		     skb->len < sizeof(*rxd) - 4 + sizeof(u8))) {
++	if (unlikely(skb->len < sizeof(*rxd) - 4 + sizeof(u8) ||
++		     skb_linearize(skb))) {
 +		dev_kfree_skb(skb);
 +		return;
 +	}
@@ -81,6 +106,6 @@ diff --git a/mt7915/mcu.c b/mt7915/mcu.c
 +		return;
 +	}
 +
- 	if (rxd->ext_eid == MCU_EXT_EVENT_THERMAL_PROTECT ||
- 	    rxd->ext_eid == MCU_EXT_EVENT_FW_LOG_2_HOST ||
- 	    rxd->ext_eid == MCU_EXT_EVENT_ASSERT_DUMP ||
+ 	if ((rxd->ext_eid == MCU_EXT_EVENT_THERMAL_PROTECT ||
+ 	     rxd->ext_eid == MCU_EXT_EVENT_FW_LOG_2_HOST ||
+ 	     rxd->ext_eid == MCU_EXT_EVENT_ASSERT_DUMP ||
