@@ -7,6 +7,7 @@ on:
       - target/linux/airoha/**
       - package/pon/**
       - package/kernel/mac80211/**
+      - package/kernel/mt76/**
       - package/libs/**
       - package/network/services/**
       - package/system/mtd/**
@@ -25,6 +26,7 @@ on:
       - target/linux/airoha/**
       - package/pon/**
       - package/kernel/mac80211/**
+      - package/kernel/mt76/**
       - package/libs/**
       - package/network/services/**
       - package/system/mtd/**
@@ -97,6 +99,9 @@ jobs:
           {
             # Build wireless backports as packages, without installing them in images.
             printf '\nCONFIG_PACKAGE_kmod-cfg80211=m\nCONFIG_PACKAGE_kmod-mac80211=m\n'
+            if [ "$TARGET" = an7581 ]; then
+              printf 'CONFIG_PACKAGE_kmod-mt7615e=m\nCONFIG_PACKAGE_kmod-mt7915e=m\nCONFIG_PACKAGE_kmod-mt7996e=m\n'
+            fi
             # Exercise GLib's split packages without selecting GObject/GIO or libffi.
             printf 'CONFIG_PACKAGE_glib2-core=m\n'
             # Compile both reviewed TLS implementations without adding Wi-Fi services to images.
@@ -137,6 +142,14 @@ jobs:
         run: |
           set -o pipefail
           make package/kernel/mac80211/compile -j"$(nproc)" V=s 2>&1 | tee mac80211-build.log
+      - name: Compile mt76 against the staged mac80211 backport
+        if: matrix.target == 'an7581'
+        run: |
+          set -o pipefail
+          for driver in mt7615e mt7915e mt7996e; do
+            grep -Eq "^CONFIG_PACKAGE_kmod-${driver}=[my]$" .config
+          done
+          make package/kernel/mt76/compile -j"$(nproc)" V=s 2>&1 | tee mt76-build.log
       - name: Compile reviewed wireless userspace variants
         run: |
           set -o pipefail
