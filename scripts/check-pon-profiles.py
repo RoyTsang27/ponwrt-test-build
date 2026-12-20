@@ -18,6 +18,13 @@ AN4475_REQUIRED_PACKAGES = (
     'kmod-mt7996e', 'kmod-mt7990-firmware', 'airoha-en7581-mt7996-npu-firmware',
     'kmod-i2c-gpio', 'kmod-i2c-algo-bit', 'kmod-gpio-pca953x', 'wpad-openssl',
 )
+HG5385F_PROFILES = ('fiberhome_hg5385f-ct', 'fiberhome_hg5385f-ct-usb-sfp')
+HG5X80A_PROFILES = ('fiberhome_hg5380a-ubi', 'fiberhome_hg5580a-ubi')
+HG5385F_PACKAGES = ('kmod-mt7915e', 'kmod-mt7916-firmware', 'kmod-phy-maxlinear', 'wpad-openssl', 'fitblk')
+HG5X80A_PACKAGES = (
+    'airoha-an7583-clanker-npu-firmware', 'kmod-phy-motorcomm', 'fitblk',
+    'kmod-gpio-button-hotplug', 'kmod-leds-gpio', 'kmod-usb3',
+)
 ZN515_PROFILE = 'znxt_zn515xg-d'
 ZN515_WIFI_PACKAGES = (
     'kmod-mt7915e', 'kmod-mt7916-firmware', 'znxt-zn515-mt7916-eeprom', 'wpad-openssl',
@@ -103,6 +110,10 @@ def required_packages(profile, frontend):
         packages += ZN515_WIFI_PACKAGES
     if profile == AN4475_PROFILE:
         packages += AN4475_REQUIRED_PACKAGES
+    if profile in HG5385F_PROFILES:
+        packages += HG5385F_PACKAGES
+    if profile in HG5X80A_PROFILES:
+        packages += HG5X80A_PACKAGES
     return packages
 
 
