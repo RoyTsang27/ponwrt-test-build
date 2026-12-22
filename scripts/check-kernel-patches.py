@@ -14,6 +14,25 @@ def check(kernel):
     mtk = (kernel / 'drivers/net/ethernet/mediatek/mtk_eth_soc.c').read_text()
     add_mac = function(mtk, 'static int mtk_add_mac(')
     airoha = (kernel / 'drivers/net/ethernet/airoha/airoha_eth.c').read_text()
+    xmit = function(airoha, 'static netdev_tx_t airoha_dev_xmit_common(')
+    before_busy, busy, after_busy = xmit.partition('return NETDEV_TX_BUSY;')
+    frame_edits = ('airoha_get_dsa_tag(', 'skb_cow_head(', '__skb_put_padto(', 'skb->dev =')
+    if (not busy or 'spin_lock_bh(&q->lock)' not in before_busy or
+            'q->queued + nr_frags >= q->ndesc' not in before_busy or
+            any(edit in before_busy or edit not in after_busy for edit in frame_edits)):
+        raise ValueError('Airoha TX must check ring space under the queue lock before editing a retryable frame')
+    if ('__skb_put_padto(skb, ETH_ZLEN, false)' not in after_busy or
+            'dev_core_stats_tx_dropped_inc(owner_netdev)' not in after_busy):
+        raise ValueError('Airoha preparation failures must free and account for a dropped frame once')
+    commit = function(airoha, 'airoha_eth_pon_commit_config(')
+    if ('!airoha_pon_paths_retained(old, table)' not in commit or
+            'synchronize_net();' not in commit or 'kfree_rcu(old, rcu);' not in commit):
+        raise ValueError('PON flow replacement must drain readers before retiring a hardware path')
+    npu = (kernel / 'drivers/net/ethernet/airoha/airoha_npu.c').read_text()
+    version = function(npu, 'static ssize_t fw_version_show(')
+    if ('DEVICE_ATTR_RO(fw_version)' not in npu or 'DEVICE_ATTR_RO(num_cores)' not in npu or
+            'if (!npu->fw_version_valid)' not in version or 'airoha_npu_wlan_msg_get(' in version):
+        raise ValueError('NPU status must use read-only attributes and the cached probe result')
     open_airoha = function(airoha, 'static int airoha_dev_open(')
     cleanup = open_airoha.split('\nerr_phy_stop:', 1)[-1]
     pcs = (kernel / 'drivers/net/pcs/airoha/pcs-airoha-common.c').read_text()
