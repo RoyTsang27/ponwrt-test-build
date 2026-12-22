@@ -96,6 +96,8 @@ make -j2 V=s
 
 ## 刷入
 
+**全新安装或恢复出厂设置后，Wi-Fi 默认关闭。** 请使用网线连接设备，在 LuCI 的“网络 → 无线”中设置加密方式和密码，再启用所需的无线电。保留配置升级时，已有的无线设置不变。新识别的无线电默认关闭。
+
 已安装 Nokia tcboot U-Boot 的设备请参阅 [tcboot 编译与镜像指南](docs/XG-040G-MD-TCBOOT.md)。
 
 使用 [AN758x-Stock2UBI](https://github.com/pbs05/an758x-stock2ubi) 备份原厂闪存并安装 UBI 布局。启动镜像和 Web 恢复界面由 [AN758x U-Boot](https://github.com/pbs05/uboot-an758x) 提供。

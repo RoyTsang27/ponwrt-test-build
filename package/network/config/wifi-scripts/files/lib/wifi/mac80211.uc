@@ -39,7 +39,7 @@ for (let phy_name, phy in wlan) {
 
 	let radios = length(info.radios) > 0 ? info.radios : [{ bands: info.bands }];
 	for (let radio in radios) {
-		while (config[`radio${idx}`])
+		while (config[`radio${idx}`] || config[`default_radio${idx}`])
 			idx++;
 		let name = "radio" + idx;
 
@@ -97,8 +97,10 @@ for (let phy_name, phy in wlan) {
 		if (length(info.radios) > 0)
 			id += `\nset ${s}.radio='${radio.index}'`;
 
+		// Disable new radios before netifd sees them. Leave saved radios alone.
 		print(`set ${s}=wifi-device
 set ${s}.type='mac80211'
+set ${s}.disabled='1'
 set ${s}.${id}
 set ${s}.band='${band_name}'
 set ${s}.channel='${channel}'
@@ -113,7 +115,6 @@ set ${si}.mode='ap'
 set ${si}.ssid='${defaults?.ssid || "ImmortalWrt"}'
 set ${si}.encryption='${defaults?.encryption || encryption}'
 set ${si}.key='${defaults?.key || ""}'
-set ${si}.disabled='0'
 
 `);
 		config[name] = {};

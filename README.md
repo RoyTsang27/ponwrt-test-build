@@ -110,6 +110,11 @@ Release workflows use pinned feeds; development feeds continue to follow upstrea
 
 ## Install
 
+**Wi-Fi starts off on a fresh install or factory reset.** Connect by Ethernet,
+open **Network → Wireless** in LuCI, set encryption and a password, then enable
+the desired radios. Upgrades that keep settings preserve existing radio
+choices. Newly detected radios also start disabled.
+
 For an existing Nokia tcboot U-Boot installation, use the [tcboot build and image guide](docs/XG-040G-MD-TCBOOT.md).
 
 Use [AN758x-Stock2UBI](https://github.com/pbs05/an758x-stock2ubi) to back up the stock flash and install the UBI layout. Boot images and Web recovery are provided by [AN758x U-Boot](https://github.com/pbs05/uboot-an758x).
