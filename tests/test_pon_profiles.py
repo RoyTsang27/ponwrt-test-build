@@ -32,6 +32,37 @@ class PonProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'DEVICE_PACKAGES is missing kmod-airoha-en7572'):
                 profiles.profiles(root)
 
+    def test_fiberhome_fit_must_expand_after_dts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / 'target/linux/airoha/image'
+            image.mkdir(parents=True)
+            tree = ROOT / 'target/linux/airoha'
+            (image.parent / 'dts').symlink_to(tree / 'dts', target_is_directory=True)
+            (image / 'an7581.mk').symlink_to(tree / 'image/an7581.mk')
+            source = (tree / 'image/an7583.mk').read_text()
+            dts = '  DEVICE_DTS := an7583-fiberhome-hg5380a-ubi\n'
+            fit = '  $(call Device/an7583-ubi-images)\n'
+            (image / 'an7583.mk').write_text(source.replace(dts + fit, fit + dts))
+            with self.assertRaisesRegex(ValueError, 'fiberhome_hg5380a-ubi: recovery and sysupgrade'):
+                profiles.profiles(Path(directory))
+
+    def test_hg5x80a_requires_bosa_and_both_npu_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            modules = root / 'lib/modules/6.18'
+            modules.mkdir(parents=True)
+            for name in ('airoha-xpon', 'airoha-pon-frontend-core', 'airoha-paged-bosa'):
+                (modules / (name + '.ko')).write_bytes(b'module')
+            firmware = root / 'lib/firmware/airoha'
+            firmware.mkdir(parents=True)
+            for part in ('rv32', 'data'):
+                filename = f'an7583_npu_{part}_clanker.bin'
+                with self.assertRaisesRegex(ValueError, 'missing firmware ' + filename):
+                    profiles.check_rootfs(profiles.HG5X80A_PROFILES[0], root, self.boards)
+                (firmware / filename).write_bytes(b'firmware')
+            for profile in profiles.HG5X80A_PROFILES:
+                profiles.check_rootfs(profile, root, self.boards)
+
     def test_shared_and_per_device_package_selections(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / '.config'

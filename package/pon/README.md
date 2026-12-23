@@ -2,7 +2,9 @@
 
 These are maintained copies of the two pbs05 PON repositories, at the commits
 recorded in `upstream.json`, with the local changes described in
-[the PON audit](../../docs/PON-SECURITY-AUDIT.md). Original licenses, source
+[the PON audit](../../docs/PON-SECURITY-AUDIT.md) and the
+[23-commit integration review](../../docs/PON-UPSTREAM-2026-12-23.md).
+Original licenses, source
 headers, firmware, documentation and Cargo lockfiles are retained.
 
 The package sources live here, rather than in external feeds. Feed updates
@@ -28,6 +30,10 @@ download, with its locked SHA256. Preparation creates a local Cargo directory
 source from those verified archives. Compilation uses `--frozen` and an explicit
 offline configuration, including when Cargo runs outside the build directory.
 No crates.io index or Cargo registry cache is needed during compilation.
+
+For AArch64 musl on x86-64 GNU/Linux, also cache the four Rust release
+archives listed in `package/pon/pon-rust/Makefile`. The PON packages use a
+private Rust installation under the host package staging directory.
 
 Prefetch with `make download -j4`, or download just the daemon dependencies with
 `make package/pon/userspace/airoha-pon-daemons/download V=s`. This stage still

@@ -124,8 +124,10 @@ def profiles(root=ROOT):
 define dump
 $(eval DEVICE_PACKAGES:=)
 $(eval DEVICE_DTS:=)
+$(eval KERNEL_INITRAMFS:=)
+$(eval IMAGE/sysupgrade.itb:=)
 $(eval $(call Device/$(1)))
-$(info $(1)|$(DEVICE_DTS)|$(DEVICE_PACKAGES))
+$(info $(1)|$(DEVICE_DTS)|$(DEVICE_PACKAGES)|$(KERNEL_INITRAMFS) $(IMAGE/sysupgrade.itb))
 endef
 $(strip $(foreach d,$(TARGET_DEVICES),$(call dump,$(d))))
 all:
@@ -138,7 +140,11 @@ all:
                                 cwd=root, text=True, capture_output=True, check=True).stdout
     result = {}
     for line in output.splitlines():
-        name, dts, packages = line.split('|')
+        name, dts, packages, images = line.split('|', 3)
+        if name.startswith('fiberhome_'):
+            # Both FIT rules must have resolved the board DTS at expansion time.
+            if re.findall(r'image-([^/\s]*)\.dtb', images) != [dts, dts]:
+                raise ValueError(name + ': recovery and sysupgrade must use ' + dts + '.dtb')
         package_set = set()
         for package in packages.split():
             if package.startswith('-'):
@@ -193,6 +199,11 @@ def check_rootfs(profile, directory, boards):
             path = root / 'lib/firmware/airoha/en7572' / name
             if not path.is_file() or not path.stat().st_size:
                 raise ValueError(profile + ': rootfs is missing firmware ' + name)
+    if profile in HG5X80A_PROFILES:
+        for part in ('rv32', 'data'):
+            path = root / 'lib/firmware/airoha' / f'an7583_npu_{part}_clanker.bin'
+            if not path.is_file() or not path.stat().st_size:
+                raise ValueError(profile + ': rootfs is missing firmware ' + path.name)
     if profile == ZN515_PROFILE:
         for name in ZN515_WIFI_FILES:
             path = root / name
@@ -203,17 +214,20 @@ def check_rootfs(profile, directory, boards):
             raise ValueError(profile + ': rootfs has the wrong MT7916D EEPROM template')
 
 
-def check_zn515_image(image, boards):
-    # mkimage -E -p stores this board's SquashFS at an absolute FIT offset.
+def check_fit_image(profile, image, boards):
+    # mkimage -E -p stores SquashFS at an absolute FIT offset.
     offset = subprocess.check_output(
         ['fdtget', '-t', 'u', image, '/images/rootfs-1', 'data-position'], text=True).strip()
-    with tempfile.TemporaryDirectory(prefix='zn515-rootfs-') as directory:
+    paths = ['lib/modules', 'lib/firmware/airoha']
+    if profile == ZN515_PROFILE:
+        paths += ['lib/firmware/mediatek', 'sbin/wifi', 'usr/sbin/wpad']
+    tool = ROOT / 'staging_dir/host/bin/unsquashfs4'
+    with tempfile.TemporaryDirectory(prefix='pon-rootfs-') as directory:
         rootfs = Path(directory) / 'rootfs'
         subprocess.run(
-            [str(ROOT / 'staging_dir/host/bin/unsquashfs4'), '-no-progress', '-offset', offset,
-             '-d', str(rootfs), image, 'lib/modules', 'lib/firmware/airoha/en7572',
-             'lib/firmware/mediatek', 'sbin/wifi', 'usr/sbin/wpad'], check=True)
-        check_rootfs(ZN515_PROFILE, rootfs, boards)
+            [str(tool) if tool.is_file() else 'unsquashfs', '-no-progress', '-offset', offset,
+             '-d', str(rootfs), image, *paths], check=True)
+        check_rootfs(profile, rootfs, boards)
 
 
 def main():
@@ -221,6 +235,8 @@ def main():
     parser.add_argument('--config', action='append', default=[], help='Check a resolved .config')
     parser.add_argument('--rootfs', action='append', nargs=2, default=[], metavar=('PROFILE', 'DIRECTORY'),
                         help='Check the actual rootfs used by a device image, not the shared manifest')
+    parser.add_argument('--fit-image', action='append', nargs=2, default=[], metavar=('PROFILE', 'IMAGE'),
+                        help='Check files in a sysupgrade FIT with an external SquashFS')
     parser.add_argument('--zn515-image', help='Check the rootfs embedded in a ZN515XG-D sysupgrade FIT')
     args = parser.parse_args()
     try:
@@ -230,7 +246,9 @@ def main():
         for profile, directory in args.rootfs:
             check_rootfs(profile, directory, boards)
         if args.zn515_image:
-            check_zn515_image(args.zn515_image, boards)
+            check_fit_image(ZN515_PROFILE, args.zn515_image, boards)
+        for profile, image in args.fit_image:
+            check_fit_image(profile, image, boards)
         for name, (_, frontend) in boards.items():
             print(name + ': ' + (frontend or 'integrated PON disabled'))
         print('Checked ' + str(len(boards)) + ' profiles: ' + str(dict(Counter(

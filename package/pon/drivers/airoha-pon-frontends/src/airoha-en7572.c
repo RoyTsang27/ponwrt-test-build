@@ -12,7 +12,9 @@
 #include <linux/of.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
+#include <linux/jiffies.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #define EN7572_RUNTIME_ADDR 0x51
 
@@ -66,6 +68,14 @@
 #define EN7572_LOS_STATUS_REG        0x00fa
 #define EN7572_TX_DISABLE_STATUS_REG 0x03e0
 #define EN7572_SYSTEM_STATUS_REG     0x0488
+
+/*
+ * SYSTEM_STATUS bit 0 follows the transmitter, not the host gate: it stays
+ * clear while the analog TX path emits nothing even though bias current is
+ * already commanded, whereas every DDMI channel keeps its last value. It is
+ * therefore the only reliable "is the laser actually on" signal on this part.
+ */
+#define EN7572_SYS_TX_READY          BIT(0)
 
 /*
  * The stock runtime restores these 40 bytes when the threshold table is
@@ -123,6 +133,16 @@ struct en7572 {
 	bool prepared;
 	enum airoha_pon_frontend_mode prepared_mode;
 	bool tx_gate_enabled;
+	/*
+	 * Readiness poll. The MAC may answer a Discovery Gate as soon as the
+	 * burst gate opens, but the analog path needs time to report TX ready.
+	 * A Register Request sent into that window is lost and latches the MAC
+	 * discovery state machine, so the readout is published here for the MAC
+	 * hard IRQ, which cannot touch the bus.
+	 */
+	struct delayed_work ready_work;
+	unsigned long gate_opened;
+	bool tx_ready_state;
 };
 
 static u8 en7572_bob_u8(struct en7572 *en, unsigned int base,
@@ -582,6 +602,113 @@ static int en7572_initialize_md32(struct en7572 *en)
 	                          EN7572_BEN_MODE_OFF);
 }
 
+#define EN7572_READY_POLL_MS        20
+#define EN7572_READY_POLL_WINDOW_MS 8000
+#define EN7572_READY_POLL_IDLE_MS   1000
+
+static bool en7572_tx_ready_cached(struct airoha_pon_frontend *frontend)
+{
+	struct en7572 *en = airoha_pon_frontend_priv(frontend);
+
+	return READ_ONCE(en->tx_ready_state);
+}
+
+/*
+ * Warm lines report ready within a few hundred milliseconds of the gate
+ * opening, cold ones need more than a second. Poll fast while the answer is
+ * still no so the MAC can answer the first capable Discovery Gate, then fall
+ * back to a slow poll that keeps the cached flag honest.
+ */
+static void en7572_ready_work(struct work_struct *work)
+{
+	struct en7572 *en = container_of(to_delayed_work(work), struct en7572,
+	                                 ready_work);
+	bool ready;
+	unsigned int delay;
+	u32 sys = 0;
+
+	/* Serialize the read, publication and requeue with gate closure. */
+	mutex_lock(&en->lock);
+	if (!en->tx_gate_enabled)
+		goto out;
+
+	ready = en->tx_ready_state;
+	if (!en7572_read_u32(en->runtime, EN7572_SYSTEM_STATUS_REG, &sys)) {
+		ready = !!(sys & EN7572_SYS_TX_READY);
+		WRITE_ONCE(en->tx_ready_state, ready);
+	}
+	delay = ready || time_after(jiffies, en->gate_opened +
+			msecs_to_jiffies(EN7572_READY_POLL_WINDOW_MS)) ?
+		EN7572_READY_POLL_IDLE_MS : EN7572_READY_POLL_MS;
+	schedule_delayed_work(&en->ready_work, msecs_to_jiffies(delay));
+out:
+	mutex_unlock(&en->lock);
+}
+
+/*
+ * The firmware version register says nothing about whether the core runs: it
+ * is a chip constant that reads 0x2a even with MD32 halted. The DDMI block is
+ * the only state the firmware itself publishes, and it sits at its reset
+ * defaults until the core starts refreshing it. Waiting for the first change
+ * also means the core has finished writing the analog registers prepare()
+ * owns, which is exactly the race that leaves a recovered line dark.
+ */
+static int en7572_wait_md32(struct en7572 *en)
+{
+	u16 temp, vcc, rssi;
+	u16 ref_temp = 0, ref_vcc = 0, ref_rssi = 0;
+	int waited;
+
+	en7572_read_be16(en->runtime, EN7572_TEMPERATURE_REG, &ref_temp);
+	en7572_read_be16(en->runtime, EN7572_VOLTAGE_REG, &ref_vcc);
+	en7572_read_u16(en->runtime, EN7572_RSSI_ADC_REG, &ref_rssi);
+
+	for (waited = 100; waited <= 5000; waited += 100) {
+		msleep(100);
+		temp = ref_temp;
+		vcc = ref_vcc;
+		rssi = ref_rssi;
+		en7572_read_be16(en->runtime, EN7572_TEMPERATURE_REG, &temp);
+		en7572_read_be16(en->runtime, EN7572_VOLTAGE_REG, &vcc);
+		en7572_read_u16(en->runtime, EN7572_RSSI_ADC_REG, &rssi);
+		if (temp != ref_temp || vcc != ref_vcc || rssi != ref_rssi)
+			return waited;
+	}
+
+	return -ETIMEDOUT;
+}
+
+static int en7572_start_md32(struct en7572 *en, const char *why)
+{
+	int attempt, ret, waited;
+
+	for (attempt = 1; attempt <= 2; attempt++) {
+		ret = en7572_initialize_md32(en);
+		if (ret)
+			return ret;
+
+		waited = en7572_wait_md32(en);
+		if (waited >= 0) {
+			dev_info(&en->program->dev,
+			         "MD32 started %d ms after the image load on %s\n",
+			         waited, why);
+			return 0;
+		}
+
+		dev_warn(&en->program->dev,
+		         "MD32 never refreshed DDMI on %s (attempt %d of 2), reloading the images\n",
+		         why, attempt);
+	}
+
+	/*
+	 * Keep the device bound: the recovery ladder retries, and the frontend
+	 * readiness check catches a dark path as soon as the gate is opened.
+	 */
+	dev_err(&en->program->dev,
+	        "MD32 did not start on %s, continuing\n", why);
+	return 0;
+}
+
 static int en7572_bob_base(enum airoha_pon_frontend_mode mode)
 {
 	switch (mode) {
@@ -651,6 +778,8 @@ static int en7572_prepare(struct airoha_pon_frontend *frontend,
 	mutex_lock(&en->lock);
 	en->prepared = false;
 	en->tx_gate_enabled = false;
+	WRITE_ONCE(en->tx_ready_state, false);
+	cancel_delayed_work(&en->ready_work);
 
 	ret = en7572_update_bits(en, EN7572_BEN_CTRL, EN7572_BEN_MODE_MASK,
 	                         EN7572_BEN_MODE_OFF);
@@ -735,6 +864,7 @@ static int en7572_prepare(struct airoha_pon_frontend *frontend,
 
 out_unlock:
 	mutex_unlock(&en->lock);
+
 	return ret;
 }
 
@@ -834,10 +964,11 @@ static int en7572_set_tx_enable(struct airoha_pon_frontend *frontend,
 	struct en7572 *en = airoha_pon_frontend_priv(frontend);
 	int ret;
 
-	if (enable && !en->prepared)
-		return -EAGAIN;
-
 	mutex_lock(&en->lock);
+	if (enable && !en->prepared) {
+		mutex_unlock(&en->lock);
+		return -EAGAIN;
+	}
 	if (enable) {
 		/* Enter burst mode before releasing the board TX_DISABLE gate. */
 		ret = en7572_update_bits(en, EN7572_BEN_CTRL,
@@ -847,12 +978,18 @@ static int en7572_set_tx_enable(struct airoha_pon_frontend *frontend,
 			if (en->tx_disable)
 				gpiod_set_value_cansleep(en->tx_disable, 0);
 			en->tx_gate_enabled = true;
+			/* A fresh gate starts dark until the analog path reports in. */
+			en->gate_opened = jiffies;
+			WRITE_ONCE(en->tx_ready_state, false);
+			mod_delayed_work(system_wq, &en->ready_work, 0);
 		}
 	} else {
 		/* Assert board TX_DISABLE before closing the internal BEN gate. */
 		if (en->tx_disable)
 			gpiod_set_value_cansleep(en->tx_disable, 1);
 		en->tx_gate_enabled = false;
+		WRITE_ONCE(en->tx_ready_state, false);
+		cancel_delayed_work(&en->ready_work);
 		ret = en7572_update_bits(en, EN7572_BEN_CTRL,
 		                         EN7572_BEN_MODE_MASK,
 		                         EN7572_BEN_MODE_OFF);
@@ -873,6 +1010,8 @@ static int en7572_unprepare(struct airoha_pon_frontend *frontend)
 		gpiod_set_value_cansleep(en->tx_disable, 1);
 	en->tx_gate_enabled = false;
 	en->prepared = false;
+	WRITE_ONCE(en->tx_ready_state, false);
+	cancel_delayed_work(&en->ready_work);
 	ret = en7572_update_bits(en, EN7572_BEN_CTRL, EN7572_BEN_MODE_MASK,
 	                         EN7572_BEN_MODE_OFF);
 	mutex_unlock(&en->lock);
@@ -880,13 +1019,51 @@ static int en7572_unprepare(struct airoha_pon_frontend *frontend)
 	return ret;
 }
 
+static int en7572_reset(struct airoha_pon_frontend *frontend)
+{
+	struct en7572 *en = airoha_pon_frontend_priv(frontend);
+	u8 fw_version = 0;
+	int ret;
+
+	/*
+	 * Last resort for a burst path that will not come back. Note that this
+	 * reloads the MD32 images but does not by itself restore the analog TX
+	 * path: on this hardware the driver has to rewrite the calibration and
+	 * re-pulse rg_loop_en afterwards, which prepare() does. The caller does
+	 * that, and the frontend readiness check verifies the result.
+	 */
+
+	mutex_lock(&en->lock);
+	en->prepared = false;
+	en->tx_gate_enabled = false;
+	WRITE_ONCE(en->tx_ready_state, false);
+	cancel_delayed_work(&en->ready_work);
+	if (en->tx_disable)
+		gpiod_set_value_cansleep(en->tx_disable, 1);
+	ret = en7572_start_md32(en, "recovery");
+	if (!ret)
+		ret = en7572_read(en->runtime, EN7572_FW_VERSION_REG,
+		                  &fw_version, sizeof(fw_version));
+	mutex_unlock(&en->lock);
+
+	if (ret)
+		return ret;
+
+	dev_info(&en->program->dev,
+	         "MD32 firmware reloaded from stored images, fw=0x%02x\n",
+	         fw_version);
+	return 0;
+}
+
 static const struct airoha_pon_frontend_ops en7572_frontend_ops = {
 	.prepare = en7572_prepare,
 	.unprepare = en7572_unprepare,
+	.reset = en7572_reset,
 	.get_signal_status = en7572_get_signal_status,
 	.get_diagnostics = en7572_get_diagnostics,
 	.get_link_config = en7572_get_link_config,
 	.set_tx_enable = en7572_set_tx_enable,
+	.tx_ready = en7572_tx_ready_cached,
 };
 
 static int en7572_probe(struct i2c_client *client)
@@ -916,6 +1093,7 @@ static int en7572_probe(struct i2c_client *client)
 
 	en->program = client;
 	mutex_init(&en->lock);
+	INIT_DELAYED_WORK(&en->ready_work, en7572_ready_work);
 	/* GPIO descriptors translate logical assertion to board-level polarity. */
 	en->tx_disable =
 		devm_gpiod_get_optional(dev, "tx-disable", GPIOD_OUT_HIGH);
@@ -967,7 +1145,7 @@ static int en7572_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
-	ret = en7572_initialize_md32(en);
+	ret = en7572_start_md32(en, "probe");
 	if (ret)
 		return dev_err_probe(dev, ret,
 		                     "EN7572 MD32 initialization failed\n");
@@ -1011,6 +1189,7 @@ static void en7572_remove(struct i2c_client *client)
 	struct en7572 *en = airoha_pon_frontend_priv(frontend);
 
 	airoha_pon_frontend_unregister(frontend);
+	cancel_delayed_work_sync(&en->ready_work);
 	/* Close the external TX path before the internal BEN gate. */
 	mutex_lock(&en->lock);
 	if (en->tx_disable)

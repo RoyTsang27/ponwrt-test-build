@@ -19,6 +19,7 @@ pub struct OamConfig {
     pub loid: Vec<u8>,
     pub loid_password: Vec<u8>,
     pub ge_ports: u8,
+    pub active_serial_number: Option<[u8; 8]>,
 }
 
 impl Default for OamConfig {
@@ -37,6 +38,7 @@ impl Default for OamConfig {
             loid: Vec::new(),
             loid_password: Vec::new(),
             ge_ports: 1,
+            active_serial_number: None,
         }
     }
 }
@@ -108,6 +110,18 @@ impl OamConfig {
     pub fn ctc_enabled(&self) -> bool {
         self.operator == "ctc"
     }
+
+    pub fn onu_serial(&self, source_mac: [u8; 6]) -> [u8; 8] {
+        if let Some(serial) = self.active_serial_number {
+            return serial;
+        }
+
+        let mut serial = [0u8; 8];
+        let vendor = fixed_width(&self.vendor_id, 4);
+        serial[..4].copy_from_slice(&vendor);
+        serial[4..].copy_from_slice(&source_mac[2..]);
+        serial
+    }
 }
 
 pub fn fixed_width(value: &[u8], width: usize) -> Vec<u8> {
@@ -140,7 +154,7 @@ fn parse_oui(value: &[u8]) -> io::Result<[u8; 3]> {
 fn parse_hex_array<const N: usize>(value: &[u8], key: &str) -> io::Result<[u8; N]> {
     let text = string_value(value, key)?;
     let text = text.trim_start_matches("0x");
-    if text.len() != N * 2 {
+    if !text.is_ascii() || text.len() != N * 2 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{key} must contain {} hexadecimal digits", N * 2),
@@ -195,6 +209,7 @@ mod tests {
 
     #[test]
     fn chipset_id_requires_eight_bytes() {
+        assert!(parse_hex_array::<3>("1€23".as_bytes(), "ctc_oui").is_err());
         assert!(parse_hex_array::<8>(b"7581", "chipset_id").is_err());
         assert!(parse_hex_array::<8>(b"01f2cce4010c06zz", "chipset_id").is_err());
     }
@@ -229,5 +244,23 @@ mod tests {
         assert!(!oam.ctc_enabled());
         assert_eq!(oam.ctc_oui, OamConfig::default().ctc_oui);
         assert_eq!(oam.ctc_versions, OamConfig::default().ctc_versions);
+    }
+
+    #[test]
+    fn onu_serial_uses_active_line_identity() {
+        let mut config = OamConfig::default();
+        config.active_serial_number = Some(*b"HWTC1234");
+
+        assert_eq!(config.onu_serial([0; 6]), *b"HWTC1234");
+    }
+
+    #[test]
+    fn onu_serial_falls_back_to_vendor_and_mac() {
+        let config = OamConfig::default();
+
+        assert_eq!(
+            config.onu_serial([0x02, 0x11, 0x22, 0x33, 0x44, 0x55]),
+            *b"OWRT\x22\x33\x44\x55"
+        );
     }
 }

@@ -89,3 +89,33 @@ test('read-only sessions can execute only the existing allowlisted status comman
 	assert.equal(acl.read.file['*'], undefined);
 	assert.equal(acl.read.file['/usr/libexec/pon-board-identity write *'], undefined);
 });
+
+const overviewSource = readFileSync(join(__dirname,
+	'../package/pon/userspace/luci-app-pon/htdocs/luci-static/resources/view/status/include/26_pon.js'), 'utf8');
+
+function overview(exec, load = async () => {}) {
+	return new Function('fs', 'uci', 'baseclass', '_', overviewSource)(
+		{ exec }, { load, sections: () => sections.xpon }, { extend: value => value }, value => value);
+}
+
+test('overview hides denied, failed and malformed status without breaking other widgets', async () => {
+	const denied = async () => { throw new Error('Permission denied'); };
+	const view = overview(denied, denied);
+	assert.deepEqual(await view.load(), []);
+	for (const exec of [denied, async () => ({ ...ok({ schema_version: 1, line: {} }), code: 1 }),
+		async () => ok({ schema_version: 1, line: [] }), async () => ({ code: 0, stdout: '{' })]) {
+		const widget = overview(exec);
+		assert.equal(widget.render(await widget.load()), null);
+	}
+});
+
+test('overview uses the existing read-only command and keeps the optical readings', async () => {
+	const widget = overview(async (command, args) => {
+		assert.equal(command, '/usr/sbin/ponctl');
+		assert.deepEqual(args, ['--device', 'pon0', 'status', '--json']);
+		return ok({ schema_version: 1, line: { lifecycle: 'operational' }, frontend: { rx_power_dbm: -19.5 } });
+	});
+	const [line] = await widget.load();
+	assert.equal(line.line.lifecycle, 'operational');
+	assert.equal(line.frontend.rx_power_dbm, -19.5);
+});

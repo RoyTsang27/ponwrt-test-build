@@ -73,10 +73,26 @@ struct airoha_xpon_epon {
 	bool llid_valid;
 	bool pcs_synced;
 	bool discovery_seen;
+	/*
+	 * The burst path has carried a Register Request to the OLT at least once
+	 * in this session. Only then does the TX-ready flag predict anything.
+	 */
+	bool ever_registered;
 	unsigned long denied_until;
 	/* Hard IRQ updates these values; readers use atomic_read(). */
 	atomic_t discovery_gate_count;
 	atomic_t register_request_count;
+	/*
+	 * Discovery Gates skipped because the optical TX path had not reported
+	 * ready yet. A Register Request sent into that window is lost and latches
+	 * the MAC discovery state machine, so the gate is deferred instead.
+	 */
+	unsigned int tx_deferrals;
+	/*
+	 * Register Requests sent since the OLT last answered with any MPCP
+	 * message. Silence across several requests is the cold-start wedge.
+	 */
+	unsigned int requests_since_message;
 	unsigned int register_message_count;
 	unsigned int register_ack_count;
 	unsigned int nack_count;
@@ -87,6 +103,20 @@ struct airoha_xpon_epon {
 	unsigned int sync_loss_count;
 	unsigned int recovery_count;
 	unsigned int full_reinit_count;
+	/*
+	 * Set by the MPCP timeout path when a registered MAC stops reaching the
+	 * OLT. link_work consumes it and reloads the optical frontend.
+	 */
+	bool frontend_reset_pending;
+	unsigned int registered_timeout_streak;
+	/*
+	 * Gate re-arms already spent on this wedge. Re-arming is repeated before
+	 * the firmware reload because the reload is the step that can come back
+	 * dark on this hardware.
+	 */
+	unsigned int tx_rearm_count;
+	unsigned int frontend_reset_count;
+	unsigned long frontend_reset_after;
 	unsigned long registered_since;
 	unsigned long last_registration_lifetime;
 	unsigned int mac_error_count;
@@ -222,6 +252,11 @@ struct airoha_xpon_data_path_state {
 	bool configured;
 };
 
+enum airoha_xpon_restart_reason {
+	AIROHA_XPON_RESTART_DEACTIVATE = 1,
+	AIROHA_XPON_RESTART_MBI_OVERRUN,
+};
+
 struct airoha_xpon {
 	struct device *dev;
 	struct dentry *debug_dir;
@@ -251,6 +286,8 @@ struct airoha_xpon {
 	enum airoha_xpon_lifecycle lifecycle;
 	int last_start_error;
 	unsigned long no_sync_since;
+	unsigned long mbi_overrun_window;
+	unsigned int mbi_overrun_in_window;
 	int mac_irq;
 	int phy_irq;
 	atomic_t phy_events;
@@ -262,7 +299,7 @@ struct airoha_xpon {
 	atomic_t data_path_retry_pending;
 	enum airoha_xgpon_onu_state onu_state;
 	u16 onu_id;
-	u32 eqd;
+	u32 eqd; /* Cached hardware register value, including mode scaling. */
 	bool optical_signal;
 	/* The PCS profile identifies retained PMA calibration and line rate. */
 	enum airoha_pcs_pon_mode pcs_profile;
@@ -296,6 +333,7 @@ struct airoha_xpon {
  * Every fifth recovery from attempt 2 also resets SCU; others reset PMA.
  */
 #define AIROHA_XPON_FULL_REINIT_PERIOD 5
+
 
 static inline u32 airoha_xgpon_read(struct airoha_xpon *xpon, u32 reg)
 {

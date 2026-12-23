@@ -23,6 +23,8 @@ jobs:
       - name: Security regression tests
         run: |
           python3 -m unittest discover -s tests -v
+          python3 package/pon/drivers/tests/test_pon_recovery.py --source package/pon/drivers -v
+          python3 package/pon/drivers/tests/test_xgspon_ploam.py --source package/pon/drivers -v
           python3 scripts/check-release.py
           python3 scripts/check-pon-profiles.py \
             --config configs/an7581.config --config configs/an7581-tcboot.config \

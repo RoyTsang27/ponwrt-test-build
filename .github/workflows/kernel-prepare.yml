@@ -89,13 +89,12 @@ jobs:
           make defconfig
           python3 scripts/check-release.py --pon-config .config
           python3 scripts/check-pon-profiles.py --config .config
-          profile="configs/$TARGET.config"
           if [ "$TARGET" = an7581 ]; then
             profile=configs/an7581-tcboot.config
           else
             profile=configs/an7583-mf-ubi.config
           fi
-          ./scripts/kconfig.pl + "$profile" configs/release.config > .config
+          ./scripts/kconfig.pl + + "$profile" "configs/ci-$TARGET.config" configs/release.config > .config
           {
             # Build wireless backports as packages, without installing them in images.
             printf '\nCONFIG_PACKAGE_kmod-cfg80211=m\nCONFIG_PACKAGE_kmod-mac80211=m\n'
@@ -187,12 +186,17 @@ jobs:
                 "$RUNNER_TEMP/$profile.squashfs" lib/modules lib/firmware/airoha/en7572
               python3 scripts/check-pon-profiles.py --rootfs "$profile" "$RUNNER_TEMP/$profile-root"
             done
+            profiles=(fiberhome_hg5382a)
           else
-            roots=(build_dir/target-*/root-airoha)
-            test "${#roots[@]}" -eq 1
-            python3 scripts/check-pon-profiles.py --rootfs nokia_xg-040g-mf-ubi "${roots[0]}"
+            profiles=(nokia_xg-040g-mf-ubi fiberhome_hg5380a-ubi fiberhome_hg5580a-ubi)
           fi
-          bash scripts/verify-release.sh "bin/targets/airoha/$TARGET"
+          out="bin/targets/airoha/$TARGET"
+          for profile in "${profiles[@]}"; do
+            test -s "$out"/*"$profile"-initramfs-recovery.itb
+            python3 scripts/check-pon-profiles.py --fit-image "$profile" \
+              "$out"/*"$profile"-squashfs-sysupgrade.itb
+          done
+          bash scripts/verify-release.sh "$out"
       - name: Upload build diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

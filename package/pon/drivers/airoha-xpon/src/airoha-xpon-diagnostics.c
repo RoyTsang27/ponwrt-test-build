@@ -384,6 +384,8 @@ static int pon_frontend_debug_show(struct seq_file *m, void *unused)
 	if (!ret) {
 		seq_printf(m, "tx_gate_enabled: %d\n",
 		           diagnostics.tx_gate_enabled);
+		seq_printf(m, "tx_path_ready: %d\n",
+		           airoha_pon_frontend_tx_ready(xpon->frontend));
 		if (diagnostics.valid & AIROHA_PON_FRONTEND_DIAG_TEMPERATURE)
 			seq_printf(m, "temperature_8472: 0x%04x\n",
 			           (u16)diagnostics.temperature);
@@ -496,12 +498,16 @@ static int pon_mac_debug_show(struct seq_file *m, void *unused)
 		           "fifo_error: 0x%08x\n"
 		           "tx_error: 0x%08x\n"
 		           "rx_error: 0x%08x\n"
+		           "bwmap_check_control: 0x%08x\n"
+		           "bwmap_check_status: 0x%08x\n"
 		           "mbi_mpi_stop: 0x%08x\n",
 		           airoha_xgpon_read(xpon, AIROHA_XGPON_INT_STATUS),
 		           airoha_xgpon_read(xpon, AIROHA_XGPON_INT_ENABLE),
 		           airoha_xgpon_read(xpon, AIROHA_XGPON_FIFO_ERR_STS),
 		           airoha_xgpon_read(xpon, AIROHA_XGPON_TX_ERR_STS),
 		           airoha_xgpon_read(xpon, AIROHA_XGPON_RX_ERR_STS),
+		           airoha_xgpon_read(xpon, AIROHA_XGPON_DBG_BWM_CHK_CTRL),
+		           airoha_xgpon_read(xpon, AIROHA_XGPON_DBG_BWM_CHK_STS),
 		           airoha_xgpon_read(xpon, AIROHA_XGPON_MBI_MPI_STOP));
 	}
 out:
@@ -604,6 +610,7 @@ static int pon_registration_debug_show(struct seq_file *m, void *unused)
 			"sync_losses: %u\n"
 			"recoveries: %u\n"
 			"full_reinitializations: %u\n"
+			"frontend_reloads: %u\n"
 			"registered_lifetime_ms: %u\n"
 			"last_registration_lifetime_ms: %u\n"
 			"last_register_status: 0x%08x\n",
@@ -617,6 +624,7 @@ static int pon_registration_debug_show(struct seq_file *m, void *unused)
 			xpon->epon.mpcp_timeout_count,
 			xpon->epon.sync_loss_count, xpon->epon.recovery_count,
 			xpon->epon.full_reinit_count,
+			xpon->epon.frontend_reset_count,
 			xpon->epon.registered_since ?
 				jiffies_to_msecs(jiffies -
 		                                 xpon->epon.registered_since) :
