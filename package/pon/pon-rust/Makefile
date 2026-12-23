@@ -26,6 +26,7 @@ PON_RUST_TARGET:=aarch64-unknown-linux-musl
 
 define RustComponent
   PON_RUST_COMPONENTS += $(1)-$(PKG_VERSION)-$(2)
+  PON_RUST_HASH.$(1)-$(PKG_VERSION)-$(2) := $(3)
   define Download/pon-$(1)-$(2)
     URL:=https://static.rust-lang.org/dist/2026-05-28
     FILE:=$(1)-$(PKG_VERSION)-$(2).tar.xz
@@ -39,7 +40,9 @@ $(eval $(call RustComponent,cargo,$(PON_RUST_HOST),dee75c3c8f9f600ad75bc0c93249e
 $(eval $(call RustComponent,rust-std,$(PON_RUST_HOST),c09c7c646248f14f473f5f7a029af15ee57c3a9f9bc93dfa72d9621938586b82))
 $(eval $(call RustComponent,rust-std,$(PON_RUST_TARGET),e7d89a29abcc2cf2f31cfe3d898c1713fb12f395e788809d3b01b23fdd5813b4))
 
+# Recheck every cached archive before unpacking or running any installer.
 define Host/Prepare
+	$(foreach c,$(PON_RUST_COMPONENTS),$(MKHASH) sha256 $(DL_DIR)/$(c).tar.xz | grep -Fxq '$(PON_RUST_HASH.$(c))' && ) true
 	$(foreach c,$(PON_RUST_COMPONENTS),tar -xJf $(DL_DIR)/$(c).tar.xz -C $(HOST_BUILD_DIR) && ) true
 endef
 
